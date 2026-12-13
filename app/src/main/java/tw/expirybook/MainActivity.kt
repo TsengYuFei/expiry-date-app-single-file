@@ -3,13 +3,45 @@ package tw.expirybook
 import android.Manifest
 import android.app.*
 import android.content.*
+import android.content.pm.PackageManager
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.text.*
 import android.view.*
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
+import androidx.recyclerview.widget.DefaultItemAnimator
+import androidx.recyclerview.widget.ItemTouchHelper
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.RecyclerView.ItemDecoration
+import androidx.recyclerview.widget.RecyclerView.LayoutParams
+import androidx.recyclerview.widget.RecyclerView.NO_POSITION
+import androidx.recyclerview.widget.RecyclerView.State
+import androidx.recyclerview.widget.RecyclerView.ViewHolder
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sign
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -459,3 +491,439 @@ class MainActivity : Activity() {
         captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("icon",icon); putInt("color",color) } }
     }
 }
+
+
+object AtelierPalette {
+    val paper=Color.rgb(255,255,255)
+    val surface=Color.rgb(239,247,241)
+    val ink=Color.rgb(36,77,57)
+    val muted=Color.rgb(96,123,108)
+    val sage=Color.rgb(47,117,84)
+    val mint=Color.rgb(220,238,225)
+    val rose=Color.rgb(182,140,135)
+    val line=Color.rgb(211,230,217)
+    fun mix(color: Int,base: Int,amount: Float): Int=Color.rgb(
+        (Color.red(base)+(Color.red(color)-Color.red(base))*amount).toInt(),
+        (Color.green(base)+(Color.green(color)-Color.green(base))*amount).toInt(),
+        (Color.blue(base)+(Color.blue(color)-Color.blue(base))*amount).toInt())
+    fun pigment(color: Int)=color
+    fun tint(color: Int,amount: Float=.17f)=mix(pigment(color),paper,amount)
+}
+
+
+class GreenPanelDrawable(private val density: Float,private val fill: Int,private val edge: Int?=null,private val divider: Boolean=false) : Drawable() {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun setAlpha(alpha: Int) { pen.alpha=alpha; invalidateSelf() }
+    override fun setColorFilter(filter: ColorFilter?) { pen.colorFilter=filter; invalidateSelf() }
+    @Deprecated("Drawable compatibility") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    override fun draw(canvas: Canvas) {
+        canvas.save(); canvas.translate(bounds.left.toFloat(),bounds.top.toFloat()); canvas.scale(density,density)
+        val w=bounds.width()/density; val h=bounds.height()/density
+        pen.style=Paint.Style.FILL; pen.color=fill
+        if(!divider) {
+            canvas.drawRoundRect(0f,0f,w,h,16f,16f,pen)
+            val clip=Path().apply { addRoundRect(0f,0f,w,h,16f,16f,Path.Direction.CW) }; canvas.clipPath(clip)
+            if(edge!=null) { pen.style=Paint.Style.STROKE; pen.strokeWidth=.7f; pen.color=edge; canvas.drawRoundRect(.5f,.5f,w-.5f,h-.5f,16f,16f,pen) }
+            else { pen.style=Paint.Style.STROKE; pen.strokeWidth=12f; pen.color=0x148ED5AB; canvas.drawCircle(w+8f,h+8f,64f,pen); canvas.drawCircle(w+8f,h+8f,88f,pen) }
+        } else { pen.style=Paint.Style.STROKE; pen.strokeWidth=.6f; pen.color=Color.rgb(220,234,224); canvas.drawLine(0f,h/2,w,h/2,pen) }
+        canvas.restore()
+    }
+}
+
+
+class LineIcon(private val name: String, color: Int, private val size: Int) : Drawable() {
+    private val pen=Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color=color; style=Paint.Style.STROKE; strokeWidth=1.45f; strokeCap=Paint.Cap.ROUND; strokeJoin=Paint.Join.ROUND }
+    override fun getIntrinsicWidth()=size
+    override fun getIntrinsicHeight()=size
+    override fun setAlpha(alpha: Int) { pen.alpha=alpha; invalidateSelf() }
+    override fun setColorFilter(filter: ColorFilter?) { pen.colorFilter=filter; invalidateSelf() }
+    @Deprecated("Drawable compatibility") override fun getOpacity()=PixelFormat.TRANSLUCENT
+    override fun draw(canvas: Canvas) {
+        canvas.save(); canvas.translate(bounds.left.toFloat(),bounds.top.toFloat()); canvas.scale(bounds.width()/24f,bounds.height()/24f)
+        fun line(x: Float,y: Float,a: Float,b: Float)=canvas.drawLine(x,y,a,b,pen)
+        fun path(vararg points: Float) { val p=Path(); p.moveTo(points[0],points[1]); for(i in 2 until points.size step 2) p.lineTo(points[i],points[i+1]); canvas.drawPath(p,pen) }
+        fun rect(l: Float,t: Float,r: Float,b: Float,radius: Float=2f)=canvas.drawRoundRect(l,t,r,b,radius,radius,pen)
+        fun circle(x: Float,y: Float,r: Float)=canvas.drawCircle(x,y,r,pen)
+        when(name) {
+            "crest" -> { path(12f,1f,22f,7f,22f,17f,12f,23f,2f,17f,2f,7f,12f,1f); path(8f,7f,16f,7f,16f,9f,8f,15f,8f,17f,16f,17f); line(12f,10f,12f,14f) }
+            "leaf" -> { path(5f,19f,13f,11f); val p=Path(); p.moveTo(5f,17f); p.cubicTo(1f,7f,12f,3f,21f,3f); p.cubicTo(20f,13f,17f,22f,7f,19f); canvas.drawPath(p,pen) }
+            "alert" -> { path(12f,3f,22f,21f,2f,21f,12f,3f); line(12f,9f,12f,14f); circle(12f,17.5f,.5f) }
+            "filter" -> { line(4f,6f,20f,6f); line(7f,12f,17f,12f); line(10f,18f,14f,18f) }
+            "plus" -> { line(12f,5f,12f,19f); line(5f,12f,19f,12f) }
+            "search" -> { circle(10.5f,10.5f,6f); line(15f,15f,20f,20f) }
+            "settings" -> { line(4f,7f,20f,7f); line(4f,17f,20f,17f); circle(9f,7f,2.5f); circle(16f,17f,2.5f) }
+            "export" -> { path(8f,8f,12f,4f,16f,8f); line(12f,4f,12f,15f); path(5f,14f,5f,20f,19f,20f,19f,14f) }
+            "calendar" -> { rect(4f,5f,20f,21f); line(4f,10f,20f,10f); line(8f,3f,8f,7f); line(16f,3f,16f,7f); line(8f,14f,10f,14f); line(14f,14f,16f,14f) }
+            "back" -> { path(13f,5f,6f,12f,13f,19f); line(6f,12f,21f,12f) }
+            "check" -> path(5f,12f,10f,17f,19f,7f)
+            "trash" -> { path(6f,8f,7f,21f,17f,21f,18f,8f); line(4f,5f,20f,5f); rect(9f,2f,15f,5f,1f); line(10f,10f,10f,17f); line(14f,10f,14f,17f) }
+            "edit" -> { path(4f,20f,5f,15f,17f,3f,21f,7f,9f,19f,4f,20f); line(14f,6f,18f,10f) }
+            "restore" -> { canvas.drawArc(5f,5f,20f,20f,-140f,290f,false,pen); path(4f,4f,4f,10f,10f,10f) }
+            "copy" -> { rect(8f,7f,20f,21f); path(16f,3f,4f,3f,4f,17f) }
+            "clock" -> { circle(12f,12f,8.5f); path(12f,7f,12f,12f,16f,14f) }
+            "bell" -> { path(4f,17f,6f,14f,6f,9f); canvas.drawArc(6f,3f,18f,15f,180f,180f,false,pen); path(18f,9f,18f,14f,20f,17f,4f,17f); canvas.drawArc(9f,17f,15f,22f,0f,180f,false,pen) }
+            "drag" -> { line(7f,8f,17f,8f); line(7f,12f,17f,12f); line(7f,16f,17f,16f) }
+            "arrow" -> path(9f,6f,15f,12f,9f,18f)
+            "down" -> path(6f,9f,12f,15f,18f,9f)
+            "more" -> { circle(5f,12f,.7f); circle(12f,12f,.7f); circle(19f,12f,.7f) }
+            "close" -> { line(6f,6f,18f,18f); line(18f,6f,6f,18f) }
+            "糖果" -> { rect(7f,7f,17f,17f,4f); path(7f,9f,3f,6f,3f,14f,7f,15f); path(17f,9f,21f,6f,21f,14f,17f,15f) }
+            "飲料" -> { path(6f,8f,8f,21f,16f,21f,18f,8f,6f,8f); path(12f,13f,14f,3f,19f,3f) }
+            "餅乾" -> { circle(12f,12f,8f); circle(9f,9f,.8f); circle(15f,11f,.8f); circle(11f,16f,.8f) }
+            "冰箱" -> { rect(5f,3f,19f,21f); line(5f,10f,19f,10f); line(8f,6f,8f,8f); line(8f,13f,8f,17f) }
+            "水果" -> { canvas.drawOval(5f,8f,19f,21f,pen); path(12f,9f,12f,5f,16f,3f); canvas.drawOval(7f,3f,12f,7f,pen) }
+            "藥品" -> { rect(4f,7f,20f,17f,5f); line(12f,7f,12f,17f) }
+            "保養" -> { rect(7f,7f,17f,21f); rect(9f,3f,15f,7f,1f); line(10f,12f,14f,12f) }
+            "日用品" -> { path(4f,10f,12f,3f,20f,10f,20f,21f,4f,21f,4f,10f); rect(10f,14f,14f,21f,0f) }
+            "蔬菜" -> { canvas.drawOval(7f,3f,18f,18f,pen); path(5f,21f,12f,11f,15f,7f); line(10f,14f,15f,14f) }
+            "肉類" -> { canvas.drawOval(4f,5f,20f,19f,pen); canvas.drawOval(8f,8f,16f,16f,pen); line(5f,9f,8f,10f) }
+            "魚類" -> { canvas.drawOval(3f,7f,17f,17f,pen); path(17f,12f,22f,7f,22f,17f,17f,12f); circle(7f,11f,.6f); path(11f,7f,13f,4f,15f,8f) }
+            "雞蛋" -> { val p=Path(); p.moveTo(12f,3f); p.cubicTo(5f,3f,1f,21f,12f,21f); p.cubicTo(23f,21f,19f,3f,12f,3f); canvas.drawPath(p,pen) }
+            "麵包" -> { val p=Path(); p.moveTo(6f,11f); p.cubicTo(-1f,7f,6f,1f,12f,4f); p.cubicTo(18f,1f,25f,7f,18f,11f); p.lineTo(18f,21f); p.lineTo(6f,21f); p.close(); canvas.drawPath(p,pen); line(9f,9f,9f,14f); line(14f,9f,14f,14f) }
+            "乳製品" -> { path(7f,3f,15f,3f,19f,9f,19f,21f,5f,21f,5f,9f,7f,3f); path(7f,3f,11f,9f,19f,9f); line(11f,9f,11f,21f) }
+            "咖啡" -> { path(4f,8f,4f,16f,6f,19f,14f,19f,16f,16f,16f,8f,4f,8f); canvas.drawArc(13f,8f,22f,15f,-90f,180f,false,pen); line(3f,22f,18f,22f); line(7f,3f,7f,5f); line(12f,2f,12f,5f) }
+            "茶葉" -> { val p=Path(); p.moveTo(4f,20f); p.cubicTo(2f,8f,10f,3f,21f,3f); p.cubicTo(21f,14f,14f,22f,4f,20f); canvas.drawPath(p,pen); path(4f,20f,16f,8f); line(10f,14f,10f,8f) }
+            "罐頭" -> { canvas.drawOval(5f,3f,19f,8f,pen); path(5f,6f,5f,19f); path(19f,6f,19f,19f); canvas.drawArc(5f,16f,19f,22f,0f,180f,false,pen); line(8f,12f,16f,12f); line(8f,15f,16f,15f) }
+            "調味料" -> { rect(8f,2f,16f,6f,1f); path(8f,6f,8f,10f,5f,14f,5f,21f,19f,21f,19f,14f,16f,10f,16f,6f); line(9f,16f,15f,16f) }
+            "冷凍" -> { line(12f,2f,12f,22f); line(3.3f,7f,20.7f,17f); line(3.3f,17f,20.7f,7f); path(9f,4f,12f,7f,15f,4f); path(9f,20f,12f,17f,15f,20f); path(3f,11f,7f,10f,7f,6f); path(17f,18f,17f,14f,21f,13f) }
+            "清潔" -> { path(7f,3f,17f,3f,17f,7f,13f,7f,13f,10f,18f,15f,18f,21f,5f,21f,5f,15f,9f,10f,9f,7f,7f,7f,7f,3f); line(17f,4f,21f,4f); line(18f,8f,21f,10f) }
+            "衣物" -> path(8f,3f,4f,5f,1f,10f,5f,12f,6f,9f,6f,21f,18f,21f,18f,9f,19f,12f,23f,10f,20f,5f,16f,3f,14f,6f,10f,6f,8f,3f)
+            "寵物" -> { canvas.drawOval(6f,12f,18f,21f,pen); canvas.drawOval(3f,7f,7f,12f,pen); canvas.drawOval(8f,3f,11f,9f,pen); canvas.drawOval(14f,3f,17f,9f,pen); canvas.drawOval(18f,7f,22f,12f,pen) }
+            "文具" -> { path(5f,18f,6f,13f,16f,3f,21f,8f,11f,18f,5f,18f); line(13f,6f,18f,11f); line(4f,22f,20f,22f) }
+            "票券" -> { path(3f,6f,21f,6f,21f,10f,18f,12f,21f,14f,21f,18f,3f,18f,3f,14f,6f,12f,3f,10f,3f,6f); line(14f,8f,14f,10f); line(14f,14f,14f,16f) }
+            else -> { path(3f,4f,13f,4f,22f,13f,13f,22f,3f,12f,3f,4f); circle(8f,9f,1f) }
+        }
+        canvas.restore()
+    }
+}
+
+
+object McpSnapshot {
+    fun json(items: List<Stuff>,tags: List<Tag>,now: Date=Date(),zone: TimeZone=TimeZone.getDefault()): String {
+        val timestamp=SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.US).apply { timeZone=TimeZone.getTimeZone("UTC") }.format(now)
+        return JSONObject().apply {
+            put("schema_version",1)
+            put("app","有效期限簿")
+            put("exported_at",timestamp)
+            put("timezone",zone.id)
+            put("tags",JSONArray().apply { tags.forEach { tag -> put(JSONObject().apply {
+                put("id",tag.id); put("name",tag.name); put("icon",tag.icon)
+                put("color",String.format(Locale.US,"#%06X",tag.color and 0xFFFFFF)); put("sort_order",tag.order)
+            }) } })
+            put("items",JSONArray().apply { items.sortedBy { it.id }.forEach { item -> put(JSONObject().apply {
+                put("id",item.id); put("name",item.name); put("expiry_date",item.expiry); put("created_date",item.created)
+                put("status",listOf("in_use","used_up","discarded")[item.status]); put("note",item.note)
+                put("tag_ids",JSONArray(item.tags.sorted()))
+                put("reminder",JSONObject().apply { put("enabled",item.reminder); put("days_before",item.days); put("minute_of_day",item.minute) })
+            }) } })
+        }.toString(2)
+    }
+}
+
+
+object Reminders {
+    private val worker = Executors.newSingleThreadExecutor()
+    fun refresh(context: Context, done: () -> Unit = {}) {
+        worker.execute { try { synchronized(this) { reconcile(context.applicationContext) } } finally { done() } }
+    }
+    private fun reconcile(context: Context) {
+        Store(context).use { store ->
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if(Build.VERSION.SDK_INT>=26) manager.createNotificationChannel(NotificationChannel("expiry","有效期限提醒",NotificationManager.IMPORTANCE_DEFAULT))
+            val alarm = context.getSystemService(AlarmManager::class.java)
+            val pending = PendingIntent.getBroadcast(context,0,Intent(context,ReminderReceiver::class.java).setAction("tw.expirybook.REMIND"),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            alarm.cancel(pending)
+            if(!store.enabled) { manager.cancelAll(); return }
+            val items=store.items()
+            items.filter { !it.reminder || it.status != 0 }.forEach { manager.cancel(it.id.toInt()) }
+            val eligible=items.filter { it.reminder && it.status==0 && it.delivered!=Rules.token(it) }
+            val allowed=(Build.VERSION.SDK_INT<33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED) &&
+                    manager.areNotificationsEnabled() &&
+                    (Build.VERSION.SDK_INT<26 || manager.getNotificationChannel("expiry").importance!=NotificationManager.IMPORTANCE_NONE)
+            if(!allowed) return
+            val now=System.currentTimeMillis()
+            eligible.filter { Rules.due(it)<=now }.forEach { item ->
+                val open=PendingIntent.getActivity(context,item.id.toInt(),Intent(context,MainActivity::class.java).putExtra("item",item.id).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(context,"expiry") else @Suppress("DEPRECATION") Notification.Builder(context)
+                manager.notify(item.id.toInt(),builder.setSmallIcon(R.drawable.ic_book).setContentTitle("${item.name}即將過期")
+                    .setContentText("${Rules.roc(item.expiry)}・${Rules.expiryText(item.expiry)}").setContentIntent(open).setAutoCancel(true).build())
+                store.delivered(item)
+            }
+            eligible.map { Rules.due(it) }.filter { it>now }.minOrNull()?.let { alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,it,pending) }
+        }
+    }
+}
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if(intent.action !in setOf("tw.expirybook.REMIND",Intent.ACTION_BOOT_COMPLETED,Intent.ACTION_MY_PACKAGE_REPLACED,Intent.ACTION_TIME_CHANGED,Intent.ACTION_TIMEZONE_CHANGED)) return
+        val pending=goAsync()
+        Reminders.refresh(context) { pending.finish() }
+    }
+}
+
+
+data class Tag(val id: Long, val name: String, val icon: String, val color: Int, val order: Int)
+data class Stuff(val id: Long = 0, val name: String, val expiry: String, val created: String,
+                 val status: Int = 0, val note: String = "", val reminder: Boolean = false,
+                 val days: Int = 3, val minute: Int = 540, val tags: Set<Long> = setOf(1L), val delivered: String? = null)
+data class Filter(val query: String = "", val tag: Long? = null, val status: Int = 0,
+                  val from: String? = null, val to: String? = null)
+
+object Rules {
+    const val soonDays=7
+    fun expiryPhase(expiry: String,today: String=today()): Int = remaining(expiry,today).let { when { it<0->2; it<=soonDays->1; else->0 } }
+    fun attentionCount(items: List<Stuff>,today: String=today()) = items.count { it.status==0 && expiryPhase(it.expiry,today)!=0 }
+    val offsets = listOf(0, 1, 2, 3, 5, 7, 14)
+    val offsetNames = listOf("當天", "一天前", "兩天前", "三天前", "五天前", "一周前", "兩周前")
+    val statuses = listOf("使用中", "已用完", "已丟棄")
+    fun date(year: Int, month: Int, day: Int) = "%04d-%02d-%02d".format(java.util.Locale.US, year, month, day)
+    fun today(): String = Calendar.getInstance().let { date(it.get(Calendar.YEAR), it.get(Calendar.MONTH) + 1, it.get(Calendar.DAY_OF_MONTH)) }
+    fun calendar(value: String, zone: TimeZone = TimeZone.getDefault()): Calendar {
+        val p = value.split('-').map(String::toInt)
+        return GregorianCalendar(zone).apply { clear(); isLenient = false; set(p[0], p[1] - 1, p[2]); timeInMillis }
+    }
+    fun roc(value: String): String = value.split('-').let { "${it[0].toInt() - 1911}/${it[1]}/${it[2]}" }
+    fun remaining(expiry: String, today: String = today()): Int =
+        ((calendar(expiry, TimeZone.getTimeZone("UTC")).timeInMillis - calendar(today, TimeZone.getTimeZone("UTC")).timeInMillis) / 86400000).toInt()
+    fun expiryText(expiry: String): String = remaining(expiry).let { when { it < 0 -> "已過期 ${-it} 天"; it == 0 -> "今天到期"; else -> "還有 $it 天到期" } }
+    fun due(item: Stuff): Long = calendar(item.expiry).apply {
+        add(Calendar.DAY_OF_MONTH, -item.days); set(Calendar.HOUR_OF_DAY, item.minute / 60); set(Calendar.MINUTE, item.minute % 60)
+    }.timeInMillis
+    fun token(item: Stuff) = "${item.expiry}/${item.days}/${item.minute}"
+    fun attentionExport(items: List<Stuff>, today: String = today()): String = items
+        .filter { it.status == 0 && expiryPhase(it.expiry,today) != 0 }
+        .sortedWith(compareBy<Stuff> { it.expiry }.thenBy { it.id })
+        .joinToString("\n") { item ->
+            fun singleLine(value: String) = value.replace(Regex("[\\r\\n]+"), " ")
+            "${singleLine(item.name)}-${roc(item.expiry)}-${singleLine(item.note)}"
+        }
+    fun filter(items: List<Stuff>, f: Filter) = items.filter {
+        it.status == f.status && (f.tag == null || f.tag in it.tags) &&
+                (it.name.contains(f.query.trim(), true) || it.note.contains(f.query.trim(), true)) &&
+                (f.from == null || it.expiry >= f.from) && (f.to == null || it.expiry <= f.to)
+    }.sortedWith(compareBy<Stuff> { it.expiry }.thenBy { it.id })
+}
+
+
+class Store(context: Context, name: String = "expiry-book.db") : SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    override fun onConfigure(db: SQLiteDatabase) { db.setForeignKeyConstraintsEnabled(true) }
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE Tag(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, icon TEXT NOT NULL, color INTEGER NOT NULL, sort_order INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE Stuff(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, status INTEGER NOT NULL CHECK(status BETWEEN 0 AND 2), note TEXT NOT NULL, expiryDate TEXT NOT NULL, createDate TEXT NOT NULL, reminder INTEGER NOT NULL, reminder_days INTEGER NOT NULL, reminder_minute INTEGER NOT NULL, delivered TEXT)")
+        db.execSQL("CREATE TABLE Stuff_Tag(stuff INTEGER NOT NULL REFERENCES Stuff(id) ON DELETE CASCADE, tag INTEGER NOT NULL REFERENCES Tag(id) ON DELETE CASCADE, PRIMARY KEY(stuff,tag))")
+        db.execSQL("CREATE TABLE Setting(setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)")
+        db.execSQL("INSERT INTO Tag(id,name,icon,color,sort_order) VALUES(1,'其他','標籤',-10053242,0)")
+        db.execSQL("INSERT INTO Setting(setting_key,setting_value,updated_at) VALUES('enabled','true',0),('days','3',0),('minute','540',0)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) { error("Missing database migration $oldVersion → $newVersion") }
+    fun setting(key: String): String = readableDatabase.rawQuery("SELECT setting_value FROM Setting WHERE setting_key=?", arrayOf(key)).use { check(it.moveToFirst()); it.getString(0) }
+    val enabled get() = setting("enabled").toBoolean()
+    fun settings(enabled: Boolean, days: Int, minute: Int) = transaction { db ->
+        mapOf("enabled" to enabled.toString(), "days" to days.toString(), "minute" to minute.toString()).forEach { (k,v) ->
+            db.insertWithOnConflict("Setting", null, ContentValues().apply { put("setting_key",k); put("setting_value",v); put("updated_at",System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+    fun tags(): List<Tag> = readableDatabase.rawQuery("SELECT id,name,icon,color,sort_order FROM Tag ORDER BY sort_order,id", null).use { c ->
+        buildList { while(c.moveToNext()) add(Tag(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3),c.getInt(4))) }
+    }
+    fun items(): List<Stuff> {
+        val links = mutableMapOf<Long,MutableSet<Long>>()
+        readableDatabase.rawQuery("SELECT stuff,tag FROM Stuff_Tag", null).use { c -> while(c.moveToNext()) links.getOrPut(c.getLong(0)){mutableSetOf()}.add(c.getLong(1)) }
+        return readableDatabase.rawQuery("SELECT id,name,expiryDate,createDate,status,note,reminder,reminder_days,reminder_minute,delivered FROM Stuff",null).use { c ->
+            buildList { while(c.moveToNext()) add(Stuff(c.getLong(0),c.getString(1),c.getString(2),c.getString(3),c.getInt(4),c.getString(5),c.getInt(6)==1,c.getInt(7),c.getInt(8),links[c.getLong(0)]?.toSet() ?: setOf(1L),c.getString(9))) }
+        }
+    }
+    fun save(item: Stuff): Long {
+        require(item.name.isNotBlank()) { "請輸入物品名稱" }
+        Rules.calendar(item.expiry)
+        require(item.days in Rules.offsets && item.minute in 0..1439)
+        var id = item.id
+        transaction { db ->
+            val old = if(id == 0L) null else items().find { it.id == id }
+            val v = ContentValues().apply {
+                put("name",item.name.trim()); put("expiryDate",item.expiry); put("createDate",old?.created ?: item.created)
+                put("status",item.status); put("note",item.note); put("reminder",if(item.reminder) 1 else 0)
+                put("reminder_days",item.days); put("reminder_minute",item.minute)
+                put("delivered", if(old != null && Rules.token(old)==Rules.token(item)) old.delivered else null)
+            }
+            if(id==0L) id=db.insertOrThrow("Stuff",null,v) else check(db.update("Stuff",v,"id=?",arrayOf(id.toString()))==1)
+            db.delete("Stuff_Tag","stuff=?",arrayOf(id.toString()))
+            item.tags.ifEmpty { setOf(1L) }.forEach { tag -> db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) VALUES(?,?)",arrayOf(id,tag)) }
+        }
+        return id
+    }
+    fun status(id: Long, status: Int) { require(status in 0..2); writableDatabase.execSQL("UPDATE Stuff SET status=? WHERE id=?",arrayOf<Any>(status,id)) }
+    fun deleteItem(id: Long) { writableDatabase.delete("Stuff","id=?",arrayOf(id.toString())) }
+    fun delivered(item: Stuff) { writableDatabase.execSQL("UPDATE Stuff SET delivered=? WHERE id=?",arrayOf<Any>(Rules.token(item),item.id)) }
+    fun saveTag(id: Long?, name: String, icon: String, color: Int) {
+        require(name.isNotBlank()) { "請輸入標籤名稱" }; require(id != 1L) { "不可編輯預設標籤" }
+        require(tags().none { it.id != id && it.name == name.trim() }) { "標籤名稱已存在" }
+        val v = ContentValues().apply { put("name",name.trim()); put("icon",icon); put("color",color) }
+        if(id==null) { v.put("sort_order", (tags().maxOfOrNull { it.order } ?: -1)+1); writableDatabase.insertOrThrow("Tag",null,v) }
+        else writableDatabase.update("Tag",v,"id=?",arrayOf(id.toString()))
+    }
+    fun deleteTag(id: Long) { require(id!=1L); transaction { db ->
+        db.delete("Tag","id=?",arrayOf(id.toString()))
+        db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) SELECT id,1 FROM Stuff WHERE NOT EXISTS(SELECT 1 FROM Stuff_Tag WHERE stuff=Stuff.id)")
+    } }
+    fun reorder(ids: List<Long>) { require(ids.toSet()==tags().map { it.id }.toSet() && ids.distinct().size==ids.size); transaction { db -> ids.forEachIndexed { n,id -> db.execSQL("UPDATE Tag SET sort_order=? WHERE id=?",arrayOf<Any>(n,id)) } } }
+    private fun transaction(block: (SQLiteDatabase)->Unit) { val db=writableDatabase; db.beginTransaction(); try { block(db); db.setTransactionSuccessful() } finally { db.endTransaction() } }
+}
+
+
+class TagOrderView @JvmOverloads constructor(context: Context, tags: List<Tag> = emptyList(), private val edit: (Tag)->Unit = {},
+                                             private val changed: ()->Unit = {}) : RecyclerView(context) {
+    private val order=tags.toMutableList()
+    val orderedIds: List<Long> get()=order.map { it.id }
+    private val entryOrder=tags.toList()
+    private val accent=AtelierPalette.sage
+    private val labelColor=AtelierPalette.ink
+    private val subdued=AtelierPalette.muted
+    private var draggingId: Long?=null
+    private fun dp(n: Int)=(n*resources.displayMetrics.density).roundToInt()
+    private fun tile(active: Boolean=false)=GradientDrawable().apply { setColor(if(active) AtelierPalette.tint(accent,.3f) else AtelierPalette.paper); cornerRadius=dp(18).toFloat(); if(active) setStroke(dp(1),accent) }
+    private val rows=object: Adapter<Holder>() {
+        init { setHasStableIds(true) }
+        override fun getItemCount()=order.size
+        override fun getItemId(position: Int)=order[position].id
+        override fun onCreateViewHolder(parent: ViewGroup,viewType: Int)=Holder()
+        override fun onBindViewHolder(holder: Holder,position: Int) { holder.bind(order[position],position) }
+        override fun onBindViewHolder(holder: Holder,position: Int,payloads: MutableList<Any>) {
+            if(payloads.isEmpty()) holder.bind(order[position],position) else holder.bindPosition(position)
+        }
+    }
+    private val touch=ItemTouchHelper(object: ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN,0) {
+        override fun isItemViewSwipeEnabled()=false
+        override fun getMoveThreshold(viewHolder: ViewHolder)=.18f
+        override fun getBoundingBoxMargin()=dp(16)
+        override fun onMove(recycler: RecyclerView,source: ViewHolder,target: ViewHolder): Boolean {
+            val from=source.bindingAdapterPosition; val to=target.bindingAdapterPosition
+            if(from==NO_POSITION || to==NO_POSITION || from==to) return false
+            move(from,to); source.itemView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); return true
+        }
+        override fun onSwiped(viewHolder: ViewHolder,direction: Int) {}
+        override fun onSelectedChanged(holder: ViewHolder?,actionState: Int) {
+            super.onSelectedChanged(holder,actionState)
+            if(actionState==ItemTouchHelper.ACTION_STATE_DRAG && holder!=null) {
+                draggingId=holder.itemId; holder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                holder.itemView.background=tile(true)
+                holder.itemView.animate().scaleX(1.025f).scaleY(1.025f).translationZ(dp(12).toFloat()).setDuration(140).start()
+            }
+        }
+        override fun clearView(recycler: RecyclerView,holder: ViewHolder) {
+            super.clearView(recycler,holder); draggingId=null
+            holder.itemView.background=tile()
+            holder.itemView.animate().scaleX(1f).scaleY(1f).translationZ(0f).setDuration(170).start()
+        }
+        override fun interpolateOutOfBoundsScroll(recycler: RecyclerView,viewSize: Int,out: Int,total: Int,elapsed: Long): Int {
+            val ramp=(.25f+elapsed/1200f).coerceAtMost(1f)
+            val distance=(abs(out).toFloat()/dp(80)).coerceAtMost(1f)
+            return (sign(out.toFloat())*dp(2+(distance*6).roundToInt())*ramp).roundToInt().let { if(it==0) if(out<0) -1 else 1 else it }
+        }
+    })
+    init {
+        contentDescription="標籤排序清單"
+        layoutManager=LinearLayoutManager(context)
+        adapter=rows
+        itemAnimator=DefaultItemAnimator().apply { moveDuration=190; addDuration=140; removeDuration=140; supportsChangeAnimations=false }
+        setPadding(dp(4),dp(8),dp(4),dp(8)); clipToPadding=false; isVerticalScrollBarEnabled=false
+        addItemDecoration(object: ItemDecoration() {
+            private val pen=android.graphics.Paint().apply { color=AtelierPalette.line; strokeWidth=dp(1).toFloat() }
+            override fun onDraw(canvas: android.graphics.Canvas,parent: RecyclerView,state: State) {
+                for(i in 0 until parent.childCount) { val child=parent.getChildAt(i); val y=child.bottom+child.translationY+dp(4); canvas.drawLine(dp(12).toFloat(),y,width-dp(12).toFloat(),y,pen) }
+            }
+        })
+        touch.attachToRecyclerView(this)
+    }
+    fun resetOrder() { if(orderedIds==entryOrder.map { it.id }) return; order.clear(); order.addAll(entryOrder); rows.notifyDataSetChanged(); changed(); announceForAccessibility("已復原排序") }
+    private fun move(from: Int,to: Int) {
+        if(from !in order.indices || to !in order.indices || from==to) return
+        val item=order.removeAt(from); order.add(to,item); rows.notifyItemMoved(from,to)
+        rows.notifyItemRangeChanged(min(from,to),abs(from-to)+1,"position"); changed()
+    }
+    private fun moveTo(holder: Holder,destination: Int) {
+        val from=holder.bindingAdapterPosition
+        if(from==NO_POSITION) return
+        val to=destination.coerceIn(0,order.lastIndex); if(from==to) return
+        val name=order[from].name; move(from,to); smoothScrollToPosition(to)
+        announceForAccessibility("$name，移至第 ${to+1} 位")
+    }
+    private fun options(holder: Holder,anchor: View) {
+        val p=holder.bindingAdapterPosition; if(p==NO_POSITION) return
+        PopupMenu(context,anchor).apply {
+            menu.add(0,1,0,"上移").isEnabled=p>0
+            menu.add(0,2,1,"下移").isEnabled=p<order.lastIndex
+            menu.add(0,3,2,"移到最上").isEnabled=p>0
+            menu.add(0,4,3,"移到最下").isEnabled=p<order.lastIndex
+            setOnMenuItemClickListener { item ->
+                val current=holder.bindingAdapterPosition
+                if(current!=NO_POSITION) moveTo(holder,when(item.itemId) { 1->current-1; 2->current+1; 3->0; else->order.lastIndex }); true
+            }; show()
+        }
+    }
+    private fun icon(name: String,label: String,color: Int=labelColor)=ImageButton(context).apply {
+        setImageDrawable(LineIcon(name,color,dp(21))); contentDescription=label
+        background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x188FA394),null,null)
+        setPadding(dp(13),dp(13),dp(13),dp(13)); layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
+        if(android.os.Build.VERSION.SDK_INT>=26) tooltipText=label
+    }
+    inner class Holder : ViewHolder(LinearLayout(context).apply {
+        orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(10),dp(12),dp(4),dp(12)); background=tile()
+        layoutParams=LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) }
+    }) {
+        val ordinal=TextView(context).apply { textSize=11f; typeface=android.graphics.Typeface.MONOSPACE; setTextColor(subdued); gravity=Gravity.CENTER; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        private val symbol=ImageView(context)
+        private val title=TextView(context).apply { textSize=16f; setTextColor(labelColor); setPadding(dp(10),0,dp(4),0) }
+        private val editButton=icon("edit","編輯")
+        private val handle=icon("drag","拖曳排序",subdued)
+        init {
+            val r=itemView as LinearLayout
+            r.addView(ordinal,LinearLayout.LayoutParams(dp(23),-2)); r.addView(symbol,LinearLayout.LayoutParams(dp(32),dp(40)))
+            r.addView(title,LinearLayout.LayoutParams(0,-2,1f)); r.addView(editButton); r.addView(handle)
+            editButton.setOnClickListener { val p=bindingAdapterPosition; if(p!=NO_POSITION) edit(order[p]) }
+            handle.setOnClickListener { options(this,handle) }
+            handle.setOnLongClickListener { if(bindingAdapterPosition!=NO_POSITION) touch.startDrag(this); true }
+            itemView.accessibilityDelegate=object: View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View,info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host,info)
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.move_tag_up,"上移"))
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.move_tag_down,"下移"))
+                }
+                override fun performAccessibilityAction(host: View,action: Int,args: android.os.Bundle?): Boolean {
+                    val p=bindingAdapterPosition
+                    if(p!=NO_POSITION && action==R.id.move_tag_up) { moveTo(this@Holder,p-1); return true }
+                    if(p!=NO_POSITION && action==R.id.move_tag_down) { moveTo(this@Holder,p+1); return true }
+                    return super.performAccessibilityAction(host,action,args)
+                }
+            }
+        }
+        fun bind(tag: Tag,position: Int) {
+            ordinal.text=String.format(java.util.Locale.TAIWAN,"%02d",position+1); title.text=tag.name
+            symbol.setImageDrawable(LineIcon(tag.icon,labelColor,dp(22))); symbol.background=GradientDrawable().apply { setColor(AtelierPalette.tint(tag.color,.45f)); cornerRadius=dp(20).toFloat() }; symbol.setPadding(dp(5),dp(7),dp(5),dp(7))
+            editButton.visibility=if(tag.id==1L) View.INVISIBLE else View.VISIBLE
+            editButton.isEnabled=tag.id!=1L; editButton.isClickable=tag.id!=1L
+            handle.contentDescription="排序選項 ${tag.name}"; if(android.os.Build.VERSION.SDK_INT>=26) handle.tooltipText="點選移動／長按拖曳"
+            itemView.contentDescription="${tag.name}，第 ${position+1} 位"; itemView.background=tile(tag.id==draggingId)
+        }
+        fun bindPosition(position: Int) {
+            ordinal.text=String.format(java.util.Locale.TAIWAN,"%02d",position+1)
+            itemView.contentDescription="${order[position].name}，第 ${position+1} 位"
+        }
+    }
+}
+
+object TagStyles {
+    val icons=listOf("標籤","糖果","飲料","餅乾","冰箱","水果","藥品","保養","日用品",
+        "蔬菜","肉類","魚類","雞蛋","麵包","乳製品","咖啡","茶葉","罐頭","調味料","冷凍","清潔","衣物","寵物","文具","票券")
+    val colors=listOf("白色" to "#FFFFFF", "石墨" to "#404040", "灰色" to "#A6A6A6", "深藍" to "#203864", "藍色" to "#4472C4",
+        "紅色" to "#C00000", "橘色" to "#ED7D31", "黃色" to "#FFC000", "綠色" to "#548235", "紫色" to "#7030A0",
+        "粉紅色" to "#FF66A3", "珊瑚" to "#FF6F61", "磚紅" to "#A63D40", "蜜桃" to "#F4B183", "杏色" to "#FFE699",
+        "萊姆" to "#92D050", "橄欖" to "#808000", "松綠" to "#008050", "薄荷" to "#66CC99", "青色" to "#008C95",
+        "湖水" to "#00B0F0", "靛藍" to "#3F51B5", "薰衣草" to "#B4A7D6", "玫瑰" to "#C0508B", "棕色" to "#996633")
+    fun lightText(color: Int): Boolean {
+        fun linear(channel: Int): Double { val v=channel/255.0; return if(v<=.04045) v/12.92 else Math.pow((v+.055)/1.055,2.4) }
+        val luminance=.2126*linear((color shr 16) and 255)+.7152*linear((color shr 8) and 255)+.0722*linear(color and 255)
+        return luminance<.179
+    }
+}
+
