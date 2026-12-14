@@ -2,6 +2,10 @@
 
 繁體中文、單機單人使用的 Android 有效期限管理 APP。Kotlin 與 Android Views，最低 Android 7.0（API 24）。不需要帳號或網路。
 
+## 檔案分類
+
+採單一檔案統一管理所有程式
+
 ## 開啟與建置
 
 以 Android Studio 開啟本資料夾。使用 Gradle Wrapper 9.6.0、Android Gradle Plugin 9.4.1、Android SDK 37，以及 Android Studio 隨附 JDK。SDK 路徑可透過 `ANDROID_HOME` 或未納入版本管理的 `local.properties` 指定。
