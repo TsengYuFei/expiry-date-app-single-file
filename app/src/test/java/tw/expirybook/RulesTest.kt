@@ -19,6 +19,20 @@ class RulesTest {
         assertEquals(25,TagStyles.colors.size); assertEquals(25,TagStyles.colors.map { it.second }.distinct().size)
         assertTrue(TagStyles.lightText(0xFF000000.toInt())); assertFalse(TagStyles.lightText(0xFFFFFFFF.toInt()))
     }
+    @Test fun tagsSortByPrefixAndCompareHanStrokesFromLeftToRight() {
+        val expected=listOf("!food", "7food", "Cookie", "food", "冰", "冰A", "冰七", "冰八", "冰三", "冰箱", "餅乾", "糖果", "其他")
+        val tags=expected.reversed().mapIndexed { index,name -> Tag(index.toLong()+1,name,"標籤",0) }
+        assertEquals(expected,tags.sortedWith(Rules.tagOrder).map { it.name })
+    }
+    @Test fun tagSortingHandlesSupplementaryHanAndRename() {
+        val other=Tag(1,"其他","標籤",0)
+        val food=Tag(2,"food","標籤",0)
+        val fridge=Tag(3,"冰箱","標籤",0)
+        val rareHan=Tag(4,"𠮷","標籤",0)
+        assertEquals(listOf(food,fridge,rareHan,other),listOf(other,rareHan,fridge,food).sortedWith(Rules.tagOrder))
+        val candy=food.copy(name="糖果")
+        assertEquals(listOf(fridge,candy,other),listOf(other,candy,fridge).sortedWith(Rules.tagOrder))
+    }
     private val items=listOf(
         Stuff(1,"巧克力","2026-09-01","2026-01-01",note="我的",tags=setOf(2)),
         Stuff(2,"巧克力牛奶","2026-10-31","2026-01-01",tags=setOf(3)),

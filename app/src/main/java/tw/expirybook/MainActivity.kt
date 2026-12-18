@@ -18,17 +18,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.text.*
 import android.view.*
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.*
-import androidx.recyclerview.widget.DefaultItemAnimator
-import androidx.recyclerview.widget.ItemTouchHelper
-import androidx.recyclerview.widget.LinearLayoutManager
-import androidx.recyclerview.widget.RecyclerView
-import androidx.recyclerview.widget.RecyclerView.ItemDecoration
-import androidx.recyclerview.widget.RecyclerView.LayoutParams
-import androidx.recyclerview.widget.RecyclerView.NO_POSITION
-import androidx.recyclerview.widget.RecyclerView.State
-import androidx.recyclerview.widget.RecyclerView.ViewHolder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -38,10 +28,7 @@ import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Executors
-import kotlin.math.abs
-import kotlin.math.min
-import kotlin.math.roundToInt
-import kotlin.math.sign
+import java.util.zip.GZIPInputStream
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -58,9 +45,6 @@ class MainActivity : Activity() {
     private val surface=AtelierPalette.surface
     private val border=AtelierPalette.line
     private val rust=AtelierPalette.rose
-    private var tagDraft: LongArray?=null
-    private var tagOrder: TagOrderView?=null
-    private var tagSavedIds=emptyList<Long>()
     private lateinit var pageScroll: ScrollView
     private lateinit var headerBar: LinearLayout
     private val colors=TagStyles.colors
@@ -72,7 +56,6 @@ class MainActivity : Activity() {
         super.onCreate(state); store=Store(this)
         if(state!=null) filter=Filter(state.getString("query", ""),state.getLong("tag",-1).takeIf { it>=0 },state.getInt("status"),state.getString("from"),state.getString("to"))
         if(Build.VERSION.SDK_INT>=33) onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { navigateBack() }
-        tagDraft=state?.getLongArray("tagDraft")
         home()
         if(state==null) openIntent(intent) else {
             val id=state.getLong("opened",0)
@@ -90,14 +73,14 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); Reminders.refresh(this); handler.postDelayed(dateRefresh,60000) }
     override fun onPause() { super.onPause(); handler.removeCallbacks(dateRefresh) }
     override fun onDestroy() { store.close(); super.onDestroy() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if(page=="tags") tagDraft=tagOrder?.orderedIds?.toLongArray(); out.putLongArray("tagDraft",tagDraft); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("query",filter.query); out.putLong("tag",filter.tag ?: -1); out.putInt("status",filter.status); out.putString("from",filter.from); out.putString("to",filter.to); out.putString("page",page); out.putLong("opened",opened); out.putBundle("draft",captureDraft?.invoke()) }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); openIntent(intent) }
     private fun openIntent(intent: Intent) { val id=intent.getLongExtra("item",0); if(id!=0L && store.items().any { it.id==id }) detail(id) }
     // API 33+ uses the native OnBackInvokedDispatcher registered above; this handles API 24–32.
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("Platform back compatibility") override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
-        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> leaveTags(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
+        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> settingsMenu(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
     }
     private fun dp(n: Int)=(n*resources.displayMetrics.density).toInt()
     private fun text(value: String,size: Float=16f,bold: Boolean=false)=TextView(this).apply { text=value; textSize=size; setTextColor(ink); typeface=Typeface.create(if(bold) "sans-serif-medium" else "sans-serif",Typeface.NORMAL); setPadding(0,dp(5),0,dp(5)); includeFontPadding=false }
@@ -119,7 +102,7 @@ class MainActivity : Activity() {
     private fun section(body: LinearLayout,label: String) { spacer(body,12); body.addView(text(label,12f,true).apply { setTextColor(muted); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(when { label.contains("時間")->"clock"; (label.contains("日期") || label=="有效期限")->"calendar"; label=="物品名稱"->"日用品"; label=="分類"->"標籤"; label=="備註"->"edit"; else->"bell" },green,14),null,null,null); compoundDrawablePadding=dp(6) }); spacer(body,6) }
     private fun button(value: String,action: ()->Unit)=Button(this).apply {
         text=value; contentDescription=value; isAllCaps=false; textSize=14f; typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
-        val primary=value in listOf("新增","儲存","套用","儲存排序","選擇")
+        val primary=value in listOf("新增","儲存","套用","選擇")
         setTextColor(if(primary) Color.WHITE else if(value=="刪除") rust else ink)
         background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x188FA394),shape(if(primary) green else paper,8,if(primary) null else border),null)
         elevation=0f; stateListAnimator=null; minHeight=dp(48); minimumHeight=dp(48); minWidth=dp(72); setPadding(dp(18),dp(9),dp(18),dp(9))
@@ -425,32 +408,24 @@ class MainActivity : Activity() {
     private fun requestNotifications() { if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),100) }
     override fun onRequestPermissionsResult(requestCode: Int,permissions: Array<out String>,results: IntArray) { super.onRequestPermissionsResult(requestCode,permissions,results); Reminders.refresh(this) }
     private fun tagsPage() {
-        start("tags","標籤管理") { leaveTags() }
-        root.removeView(pageScroll)
-        headerBar.addView(iconButton("plus","新增標籤") { tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(null) })
-        root.addView(text("長按拖曳 · 點選握把可逐格移動",12f).apply { setTextColor(muted); setPadding(dp(4),dp(14),0,dp(10)) })
-        val saved=store.tags(); tagSavedIds=saved.map { it.id }
-        val byId=saved.associateBy { it.id }
-        val draft=(tagDraft?.toList() ?: tagSavedIds).filter { it in byId }.distinct()
-        val ordered=(draft+tagSavedIds.filter { it !in draft }).map { byId.getValue(it) }
-        val footer=row().apply { setPadding(0,dp(8),0,dp(4)) }
-        val save=button("儲存排序") {
-            tagOrder?.let { store.reorder(it.orderedIds) }; tagDraft=null; toast("排序已儲存"); tagsPage()
+        val body=start("tags","標籤管理") { settingsMenu() }
+        headerBar.addView(iconButton("plus","新增標籤") { tagEditor(null) })
+        store.tags().forEach { tag ->
+            val tile=row().apply {
+                background=shape(paper,18)
+                setPadding(dp(12),dp(12),dp(4),dp(12))
+            }
+            val symbol=ImageView(this).apply {
+                setImageDrawable(glyph(tag.icon,ink,22))
+                background=shape(wash(tag.color,.45f),20)
+                setPadding(dp(7),dp(7),dp(7),dp(7))
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            tile.addView(symbol,LinearLayout.LayoutParams(dp(36),dp(36)))
+            tile.addView(text(tag.name).apply { setPadding(dp(10),0,dp(4),0) },LinearLayout.LayoutParams(0,-2,1f))
+            if(tag.id!=1L) tile.addView(iconButton("edit","編輯 ${tag.name}") { tagEditor(tag) })
+            body.addView(tile,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
         }
-        fun updateState() {
-            val dirty=tagOrder?.orderedIds!=tagSavedIds
-            save.isEnabled=dirty; save.alpha=if(dirty) 1f else .4f
-        }
-        val list=TagOrderView(this,ordered,{ tag -> tagDraft=tagOrder?.orderedIds?.toLongArray(); tagEditor(tag) }) {
-            tagDraft=tagOrder?.orderedIds?.toLongArray(); updateState()
-        }
-        tagOrder=list; root.addView(list,LinearLayout.LayoutParams(-1,0,1f)); updateState()
-        footer.addView(iconButton("restore","復原排序",muted) { tagDraft=null; tagsPage() })
-        footer.addView(View(this),LinearLayout.LayoutParams(0,1,1f)); footer.addView(save,LinearLayout.LayoutParams(dp(132),dp(48))); root.addView(footer)
-    }
-    private fun leaveTags() {
-        if(tagOrder?.orderedIds!=tagSavedIds) confirm("放棄尚未儲存的排序？") { tagDraft=null; settingsMenu() }
-        else { tagDraft=null; settingsMenu() }
     }
     private fun tagEditor(tag: Tag?,draft: Bundle?=null) {
         opened=tag?.id ?: 0
@@ -562,7 +537,6 @@ class LineIcon(private val name: String, color: Int, private val size: Int) : Dr
             "copy" -> { rect(8f,7f,20f,21f); path(16f,3f,4f,3f,4f,17f) }
             "clock" -> { circle(12f,12f,8.5f); path(12f,7f,12f,12f,16f,14f) }
             "bell" -> { path(4f,17f,6f,14f,6f,9f); canvas.drawArc(6f,3f,18f,15f,180f,180f,false,pen); path(18f,9f,18f,14f,20f,17f,4f,17f); canvas.drawArc(9f,17f,15f,22f,0f,180f,false,pen) }
-            "drag" -> { line(7f,8f,17f,8f); line(7f,12f,17f,12f); line(7f,16f,17f,16f) }
             "arrow" -> path(9f,6f,15f,12f,9f,18f)
             "down" -> path(6f,9f,12f,15f,18f,9f)
             "more" -> { circle(5f,12f,.7f); circle(12f,12f,.7f); circle(19f,12f,.7f) }
@@ -606,9 +580,9 @@ object McpSnapshot {
             put("app","有效期限簿")
             put("exported_at",timestamp)
             put("timezone",zone.id)
-            put("tags",JSONArray().apply { tags.forEach { tag -> put(JSONObject().apply {
+            put("tags",JSONArray().apply { tags.forEachIndexed { index,tag -> put(JSONObject().apply {
                 put("id",tag.id); put("name",tag.name); put("icon",tag.icon)
-                put("color",String.format(Locale.US,"#%06X",tag.color and 0xFFFFFF)); put("sort_order",tag.order)
+                put("color",String.format(Locale.US,"#%06X",tag.color and 0xFFFFFF)); put("sort_order",index)
             }) } })
             put("items",JSONArray().apply { items.sortedBy { it.id }.forEach { item -> put(JSONObject().apply {
                 put("id",item.id); put("name",item.name); put("expiry_date",item.expiry); put("created_date",item.created)
@@ -662,7 +636,7 @@ class ReminderReceiver : BroadcastReceiver() {
 }
 
 
-data class Tag(val id: Long, val name: String, val icon: String, val color: Int, val order: Int)
+data class Tag(val id: Long, val name: String, val icon: String, val color: Int)
 data class Stuff(val id: Long = 0, val name: String, val expiry: String, val created: String,
                  val status: Int = 0, val note: String = "", val reminder: Boolean = false,
                  val days: Int = 3, val minute: Int = 540, val tags: Set<Long> = setOf(1L), val delivered: String? = null)
@@ -670,6 +644,48 @@ data class Filter(val query: String = "", val tag: Long? = null, val status: Int
                   val from: String? = null, val to: String? = null)
 
 object Rules {
+    val tagOrder: Comparator<Tag> = compareBy<Tag> { it.id==1L }
+        .thenComparator { left,right -> compareTagNames(left.name,right.name) }
+
+    // Unicode 17 Unihan kTotalStrokes with Taiwan-specific alternates where available.
+    // The decompressed table is indexed by code point, with zero for missing counts.
+    private val hanStrokes by lazy {
+        val data=checkNotNull(Rules::class.java.getResourceAsStream("/tw/expirybook/han-strokes.gz"))
+        data.use { GZIPInputStream(it).use { compressed -> compressed.readBytes() } }
+    }
+
+    private fun strokeRank(codePoint: Int): Int {
+        val count=hanStrokes.getOrElse(codePoint) { 0 }.toInt() and 0xff
+        return when {
+            count>0 -> count
+            codePoint==0x3007 -> 1 // 〇 is a Han numeral outside Unihan.
+            Character.UnicodeScript.of(codePoint)==Character.UnicodeScript.HAN -> Int.MAX_VALUE
+            else -> 0
+        }
+    }
+
+    private fun compareTagNames(left: String,right: String): Int {
+        val leftStartsWithHan=left.isNotEmpty() && strokeRank(left.codePointAt(0))>0
+        val rightStartsWithHan=right.isNotEmpty() && strokeRank(right.codePointAt(0))>0
+        if(leftStartsWithHan!=rightStartsWithHan) return leftStartsWithHan.compareTo(rightStartsWithHan)
+        if(!leftStartsWithHan) return left.compareTo(right)
+
+        var i=0
+        var j=0
+        while(i<left.length && j<right.length) {
+            val a=left.codePointAt(i)
+            val b=right.codePointAt(j)
+            if(a!=b) {
+                val byStroke=strokeRank(a).compareTo(strokeRank(b))
+                if(byStroke!=0) return byStroke
+                return left[i].compareTo(right[j]).takeIf { it!=0 } ?: a.compareTo(b)
+            }
+            i+=Character.charCount(a)
+            j+=Character.charCount(b)
+        }
+        return left.length.compareTo(right.length)
+    }
+
     const val soonDays=7
     fun expiryPhase(expiry: String,today: String=today()): Int = remaining(expiry,today).let { when { it<0->2; it<=soonDays->1; else->0 } }
     fun attentionCount(items: List<Stuff>,today: String=today()) = items.count { it.status==0 && expiryPhase(it.expiry,today)!=0 }
@@ -723,9 +739,9 @@ class Store(context: Context, name: String = "expiry-book.db") : SQLiteOpenHelpe
             db.insertWithOnConflict("Setting", null, ContentValues().apply { put("setting_key",k); put("setting_value",v); put("updated_at",System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
         }
     }
-    fun tags(): List<Tag> = readableDatabase.rawQuery("SELECT id,name,icon,color,sort_order FROM Tag ORDER BY sort_order,id", null).use { c ->
-        buildList { while(c.moveToNext()) add(Tag(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3),c.getInt(4))) }
-    }
+    fun tags(): List<Tag> = readableDatabase.rawQuery("SELECT id,name,icon,color FROM Tag", null).use { c ->
+        buildList { while(c.moveToNext()) add(Tag(c.getLong(0),c.getString(1),c.getString(2),c.getInt(3))) }
+    }.sortedWith(Rules.tagOrder)
     fun items(): List<Stuff> {
         val links = mutableMapOf<Long,MutableSet<Long>>()
         readableDatabase.rawQuery("SELECT stuff,tag FROM Stuff_Tag", null).use { c -> while(c.moveToNext()) links.getOrPut(c.getLong(0)){mutableSetOf()}.add(c.getLong(1)) }
@@ -759,158 +775,17 @@ class Store(context: Context, name: String = "expiry-book.db") : SQLiteOpenHelpe
         require(name.isNotBlank()) { "請輸入標籤名稱" }; require(id != 1L) { "不可編輯預設標籤" }
         require(tags().none { it.id != id && it.name == name.trim() }) { "標籤名稱已存在" }
         val v = ContentValues().apply { put("name",name.trim()); put("icon",icon); put("color",color) }
-        if(id==null) { v.put("sort_order", (tags().maxOfOrNull { it.order } ?: -1)+1); writableDatabase.insertOrThrow("Tag",null,v) }
+        // Keep the required column in existing databases. Display order is derived from names.
+        if(id==null) { v.put("sort_order",0); writableDatabase.insertOrThrow("Tag",null,v) }
         else writableDatabase.update("Tag",v,"id=?",arrayOf(id.toString()))
     }
     fun deleteTag(id: Long) { require(id!=1L); transaction { db ->
         db.delete("Tag","id=?",arrayOf(id.toString()))
         db.execSQL("INSERT INTO Stuff_Tag(stuff,tag) SELECT id,1 FROM Stuff WHERE NOT EXISTS(SELECT 1 FROM Stuff_Tag WHERE stuff=Stuff.id)")
     } }
-    fun reorder(ids: List<Long>) { require(ids.toSet()==tags().map { it.id }.toSet() && ids.distinct().size==ids.size); transaction { db -> ids.forEachIndexed { n,id -> db.execSQL("UPDATE Tag SET sort_order=? WHERE id=?",arrayOf<Any>(n,id)) } } }
     private fun transaction(block: (SQLiteDatabase)->Unit) { val db=writableDatabase; db.beginTransaction(); try { block(db); db.setTransactionSuccessful() } finally { db.endTransaction() } }
 }
 
-
-class TagOrderView @JvmOverloads constructor(context: Context, tags: List<Tag> = emptyList(), private val edit: (Tag)->Unit = {},
-                                             private val changed: ()->Unit = {}) : RecyclerView(context) {
-    private val order=tags.toMutableList()
-    val orderedIds: List<Long> get()=order.map { it.id }
-    private val entryOrder=tags.toList()
-    private val accent=AtelierPalette.sage
-    private val labelColor=AtelierPalette.ink
-    private val subdued=AtelierPalette.muted
-    private var draggingId: Long?=null
-    private fun dp(n: Int)=(n*resources.displayMetrics.density).roundToInt()
-    private fun tile(active: Boolean=false)=GradientDrawable().apply { setColor(if(active) AtelierPalette.tint(accent,.3f) else AtelierPalette.paper); cornerRadius=dp(18).toFloat(); if(active) setStroke(dp(1),accent) }
-    private val rows=object: Adapter<Holder>() {
-        init { setHasStableIds(true) }
-        override fun getItemCount()=order.size
-        override fun getItemId(position: Int)=order[position].id
-        override fun onCreateViewHolder(parent: ViewGroup,viewType: Int)=Holder()
-        override fun onBindViewHolder(holder: Holder,position: Int) { holder.bind(order[position],position) }
-        override fun onBindViewHolder(holder: Holder,position: Int,payloads: MutableList<Any>) {
-            if(payloads.isEmpty()) holder.bind(order[position],position) else holder.bindPosition(position)
-        }
-    }
-    private val touch=ItemTouchHelper(object: ItemTouchHelper.SimpleCallback(ItemTouchHelper.UP or ItemTouchHelper.DOWN,0) {
-        override fun isItemViewSwipeEnabled()=false
-        override fun getMoveThreshold(viewHolder: ViewHolder)=.18f
-        override fun getBoundingBoxMargin()=dp(16)
-        override fun onMove(recycler: RecyclerView,source: ViewHolder,target: ViewHolder): Boolean {
-            val from=source.bindingAdapterPosition; val to=target.bindingAdapterPosition
-            if(from==NO_POSITION || to==NO_POSITION || from==to) return false
-            move(from,to); source.itemView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK); return true
-        }
-        override fun onSwiped(viewHolder: ViewHolder,direction: Int) {}
-        override fun onSelectedChanged(holder: ViewHolder?,actionState: Int) {
-            super.onSelectedChanged(holder,actionState)
-            if(actionState==ItemTouchHelper.ACTION_STATE_DRAG && holder!=null) {
-                draggingId=holder.itemId; holder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                holder.itemView.background=tile(true)
-                holder.itemView.animate().scaleX(1.025f).scaleY(1.025f).translationZ(dp(12).toFloat()).setDuration(140).start()
-            }
-        }
-        override fun clearView(recycler: RecyclerView,holder: ViewHolder) {
-            super.clearView(recycler,holder); draggingId=null
-            holder.itemView.background=tile()
-            holder.itemView.animate().scaleX(1f).scaleY(1f).translationZ(0f).setDuration(170).start()
-        }
-        override fun interpolateOutOfBoundsScroll(recycler: RecyclerView,viewSize: Int,out: Int,total: Int,elapsed: Long): Int {
-            val ramp=(.25f+elapsed/1200f).coerceAtMost(1f)
-            val distance=(abs(out).toFloat()/dp(80)).coerceAtMost(1f)
-            return (sign(out.toFloat())*dp(2+(distance*6).roundToInt())*ramp).roundToInt().let { if(it==0) if(out<0) -1 else 1 else it }
-        }
-    })
-    init {
-        contentDescription="標籤排序清單"
-        layoutManager=LinearLayoutManager(context)
-        adapter=rows
-        itemAnimator=DefaultItemAnimator().apply { moveDuration=190; addDuration=140; removeDuration=140; supportsChangeAnimations=false }
-        setPadding(dp(4),dp(8),dp(4),dp(8)); clipToPadding=false; isVerticalScrollBarEnabled=false
-        addItemDecoration(object: ItemDecoration() {
-            private val pen=android.graphics.Paint().apply { color=AtelierPalette.line; strokeWidth=dp(1).toFloat() }
-            override fun onDraw(canvas: android.graphics.Canvas,parent: RecyclerView,state: State) {
-                for(i in 0 until parent.childCount) { val child=parent.getChildAt(i); val y=child.bottom+child.translationY+dp(4); canvas.drawLine(dp(12).toFloat(),y,width-dp(12).toFloat(),y,pen) }
-            }
-        })
-        touch.attachToRecyclerView(this)
-    }
-    fun resetOrder() { if(orderedIds==entryOrder.map { it.id }) return; order.clear(); order.addAll(entryOrder); rows.notifyDataSetChanged(); changed(); announceForAccessibility("已復原排序") }
-    private fun move(from: Int,to: Int) {
-        if(from !in order.indices || to !in order.indices || from==to) return
-        val item=order.removeAt(from); order.add(to,item); rows.notifyItemMoved(from,to)
-        rows.notifyItemRangeChanged(min(from,to),abs(from-to)+1,"position"); changed()
-    }
-    private fun moveTo(holder: Holder,destination: Int) {
-        val from=holder.bindingAdapterPosition
-        if(from==NO_POSITION) return
-        val to=destination.coerceIn(0,order.lastIndex); if(from==to) return
-        val name=order[from].name; move(from,to); smoothScrollToPosition(to)
-        announceForAccessibility("$name，移至第 ${to+1} 位")
-    }
-    private fun options(holder: Holder,anchor: View) {
-        val p=holder.bindingAdapterPosition; if(p==NO_POSITION) return
-        PopupMenu(context,anchor).apply {
-            menu.add(0,1,0,"上移").isEnabled=p>0
-            menu.add(0,2,1,"下移").isEnabled=p<order.lastIndex
-            menu.add(0,3,2,"移到最上").isEnabled=p>0
-            menu.add(0,4,3,"移到最下").isEnabled=p<order.lastIndex
-            setOnMenuItemClickListener { item ->
-                val current=holder.bindingAdapterPosition
-                if(current!=NO_POSITION) moveTo(holder,when(item.itemId) { 1->current-1; 2->current+1; 3->0; else->order.lastIndex }); true
-            }; show()
-        }
-    }
-    private fun icon(name: String,label: String,color: Int=labelColor)=ImageButton(context).apply {
-        setImageDrawable(LineIcon(name,color,dp(21))); contentDescription=label
-        background=android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x188FA394),null,null)
-        setPadding(dp(13),dp(13),dp(13),dp(13)); layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
-        if(android.os.Build.VERSION.SDK_INT>=26) tooltipText=label
-    }
-    inner class Holder : ViewHolder(LinearLayout(context).apply {
-        orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(10),dp(12),dp(4),dp(12)); background=tile()
-        layoutParams=LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT).apply { bottomMargin=dp(10) }
-    }) {
-        val ordinal=TextView(context).apply { textSize=11f; typeface=android.graphics.Typeface.MONOSPACE; setTextColor(subdued); gravity=Gravity.CENTER; importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
-        private val symbol=ImageView(context)
-        private val title=TextView(context).apply { textSize=16f; setTextColor(labelColor); setPadding(dp(10),0,dp(4),0) }
-        private val editButton=icon("edit","編輯")
-        private val handle=icon("drag","拖曳排序",subdued)
-        init {
-            val r=itemView as LinearLayout
-            r.addView(ordinal,LinearLayout.LayoutParams(dp(23),-2)); r.addView(symbol,LinearLayout.LayoutParams(dp(32),dp(40)))
-            r.addView(title,LinearLayout.LayoutParams(0,-2,1f)); r.addView(editButton); r.addView(handle)
-            editButton.setOnClickListener { val p=bindingAdapterPosition; if(p!=NO_POSITION) edit(order[p]) }
-            handle.setOnClickListener { options(this,handle) }
-            handle.setOnLongClickListener { if(bindingAdapterPosition!=NO_POSITION) touch.startDrag(this); true }
-            itemView.accessibilityDelegate=object: View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View,info: AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host,info)
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.move_tag_up,"上移"))
-                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.move_tag_down,"下移"))
-                }
-                override fun performAccessibilityAction(host: View,action: Int,args: android.os.Bundle?): Boolean {
-                    val p=bindingAdapterPosition
-                    if(p!=NO_POSITION && action==R.id.move_tag_up) { moveTo(this@Holder,p-1); return true }
-                    if(p!=NO_POSITION && action==R.id.move_tag_down) { moveTo(this@Holder,p+1); return true }
-                    return super.performAccessibilityAction(host,action,args)
-                }
-            }
-        }
-        fun bind(tag: Tag,position: Int) {
-            ordinal.text=String.format(java.util.Locale.TAIWAN,"%02d",position+1); title.text=tag.name
-            symbol.setImageDrawable(LineIcon(tag.icon,labelColor,dp(22))); symbol.background=GradientDrawable().apply { setColor(AtelierPalette.tint(tag.color,.45f)); cornerRadius=dp(20).toFloat() }; symbol.setPadding(dp(5),dp(7),dp(5),dp(7))
-            editButton.visibility=if(tag.id==1L) View.INVISIBLE else View.VISIBLE
-            editButton.isEnabled=tag.id!=1L; editButton.isClickable=tag.id!=1L
-            handle.contentDescription="排序選項 ${tag.name}"; if(android.os.Build.VERSION.SDK_INT>=26) handle.tooltipText="點選移動／長按拖曳"
-            itemView.contentDescription="${tag.name}，第 ${position+1} 位"; itemView.background=tile(tag.id==draggingId)
-        }
-        fun bindPosition(position: Int) {
-            ordinal.text=String.format(java.util.Locale.TAIWAN,"%02d",position+1)
-            itemView.contentDescription="${order[position].name}，第 ${position+1} 位"
-        }
-    }
-}
 
 object TagStyles {
     val icons=listOf("標籤","糖果","飲料","餅乾","冰箱","水果","藥品","保養","日用品",

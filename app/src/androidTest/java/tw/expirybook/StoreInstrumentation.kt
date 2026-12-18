@@ -52,16 +52,14 @@ class StoreInstrumentation : Instrumentation() {
                 var rejected=false
                 try { db.save(original.copy(name=" ")) } catch(_: IllegalArgumentException) { rejected=true }; check(rejected)
                 rejected=false; try { db.saveTag(null,"其他","標籤",-1) } catch(_: IllegalArgumentException) { rejected=true }; check(rejected)
-                db.saveTag(null,"飲料","飲料",-1)
-                db.reorder(db.tags().map { it.id }.reversed()); check(db.tags().last().id==1L)
+                automaticTagOrder(db)
                 db.deleteItem(first); check(db.items().single().id==second)
                 result.putString("stream","PASS: SQLite CRUD, duplicate items, multiple tags, tag fallback, settings isolation, delivery tokens, validation and ordering\n")
             }
             targetContext.deleteDatabase("integration-test.db")
             mcpSnapshotExport()
             uiAndNotifications()
-            sortingInteractions()
-            result.putString("stream",result.getString("stream")+"PASS: Activity add/detail/edit/status/filter, expired export dialog and clipboard, real notification, global mute, inactive suppression, delivery deduplication\nPASS: Tag drag, lift, edge autoscroll, undo, move menu, draft restoration and saved order\n")
+            result.putString("stream",result.getString("stream")+"PASS: Activity add/detail/edit/status/filter, expired export dialog and clipboard, real notification, global mute, inactive suppression, delivery deduplication\n")
             finish(RESULT_OK,result)
         } catch(t: Throwable) { result.putString("stream","FAIL: ${t.stackTraceToString()}"); finish(RESULT_CANCELED,result) }
     }
@@ -83,7 +81,7 @@ class StoreInstrumentation : Instrumentation() {
     }
     private fun mcpSnapshotExport() {
         fun day(offset: Int): String { val c=Rules.calendar(Rules.today()); c.add(java.util.Calendar.DAY_OF_MONTH,offset); return Rules.date(c.get(java.util.Calendar.YEAR),c.get(java.util.Calendar.MONTH)+1,c.get(java.util.Calendar.DAY_OF_MONTH)) }
-        val tags=listOf(Tag(1,"其他","標籤",android.graphics.Color.parseColor("#2F7554"),0),Tag(2,"冷藏","冰箱",android.graphics.Color.parseColor("#12AB34"),1))
+        val tags=listOf(Tag(1,"其他","標籤",android.graphics.Color.parseColor("#2F7554")),Tag(2,"冷藏","冰箱",android.graphics.Color.parseColor("#12AB34")))
         val items=listOf(
             Stuff(1,"牛奶 \"特價\"",day(-2),day(-10),note="第一行\n第二行",tags=setOf(1,2)),
             Stuff(2,"豆漿",day(0),day(-10)),Stuff(3,"巧克力",day(7),day(-10)),
@@ -95,6 +93,7 @@ class StoreInstrumentation : Instrumentation() {
         check(json.getJSONArray("items").getJSONObject(0).getString("name")=="牛奶 \"特價\"")
         check(json.getJSONArray("items").getJSONObject(0).getString("note")=="第一行\n第二行")
         check(json.getJSONArray("tags").getJSONObject(1).getString("color")=="#12AB34")
+        check(json.getJSONArray("tags").getJSONObject(1).getInt("sort_order")==1)
         check(json.getJSONArray("items").getJSONObject(4).getString("status")=="used_up")
         check(json.getJSONArray("items").getJSONObject(5).getString("status")=="discarded")
         check(org.json.JSONObject(McpSnapshot.json(emptyList(),emptyList())).getJSONArray("items").length()==0)
@@ -102,62 +101,38 @@ class StoreInstrumentation : Instrumentation() {
         java.io.File(dir,"mcp-snapshot.json").writeText(output,Charsets.UTF_8)
         java.io.File(dir,"mcp-expected.txt").writeText(Rules.attentionExport(items),Charsets.UTF_8)
     }
-    private fun sortingInteractions() {
-        val db=Store(targetContext); val original=db.tags().map { it.id }; val created=mutableListOf<Long>()
-        val prefix="排序驗收${System.nanoTime()%10000}"
-        var activity: Activity?=null
-        try {
-            repeat(15) { n -> val name="$prefix-${n+1}"; db.saveTag(null,name,TagStyles.icons[n],android.graphics.Color.parseColor(TagStyles.colors[n].second)); created.add(db.tags().first { it.name==name }.id) }
-            val baseline=db.tags().map { it.id }
-            activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); waitForIdleSync()
-            fun views(v: View): List<View> = listOf(v)+(if(v is ViewGroup) (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList())
-            fun click(label: String) { clickUi(activity!!,label) }
-            fun list(): TagOrderView {
-                if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper()) return views(activity!!.window.decorView).filterIsInstance<TagOrderView>().single()
-                var value: TagOrderView?=null; runOnMainSync { value=views(activity!!.window.decorView).filterIsInstance<TagOrderView>().single() }; return value!!
-            }
-            fun ids(): List<Long> { var value=emptyList<Long>(); runOnMainSync { value=list().orderedIds }; return value }
-            fun center(name: String): Pair<Float,Float> { var value=0f to 0f; runOnMainSync {
-                val view=views(activity!!.window.decorView).first { it.contentDescription?.toString()==name && it.isShown }
-                val location=IntArray(2); view.getLocationOnScreen(location); value=(location[0]+view.width/2f) to (location[1]+view.height/2f)
-            }; return value }
-            fun touch(action: Int,x: Float,y: Float,down: Long) {
-                val event=android.view.MotionEvent.obtain(down,android.os.SystemClock.uptimeMillis(),action,x,y,0).apply { source=android.view.InputDevice.SOURCE_TOUCHSCREEN }
-                check(uiAutomation.injectInputEvent(event,true)); event.recycle()
-            }
-            fun screenshot(name: String) { val bitmap=uiAutomation.takeScreenshot()!!; val dir=targetContext.getExternalFilesDir("qa")!!; dir.mkdirs(); java.io.File(dir,"$name.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it) }; bitmap.recycle() }
-            click("設定"); click("標籤管理")
-            val firstName=db.tags().first { it.id==created[0] }.name; val secondName=db.tags().first { it.id==created[1] }.name
-            val source=center("排序選項 $firstName"); val target=center("排序選項 $secondName"); var down=android.os.SystemClock.uptimeMillis()
-            touch(android.view.MotionEvent.ACTION_DOWN,source.first,source.second,down); Thread.sleep(650)
-            var lifted=false; runOnMainSync { lifted=(list().findViewHolderForItemId(created[0])?.itemView?.scaleX ?: 1f)>1f }; check(lifted) { "Drag lift was not applied" }
-            screenshot("sorting-lift")
-            repeat(18) { step -> touch(android.view.MotionEvent.ACTION_MOVE,source.first,source.second+(target.second-source.second+25)*(step+1)/18f,down); Thread.sleep(16) }
-            touch(android.view.MotionEvent.ACTION_UP,source.first,target.second+25,down); waitForIdleSync(); Thread.sleep(350)
-            check(ids().indexOf(created[0])>baseline.indexOf(created[0])) { "Touch drag did not change order" }; check(db.tags().map { it.id }==baseline)
-            click("復原排序"); check(ids()==baseline)
-            click("排序選項 $firstName")
-            var menuNode=uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("移到最下").first()
-            while(!menuNode.isClickable && menuNode.parent!=null) menuNode=menuNode.parent
-            check(menuNode.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) { "Move menu item could not be clicked" }; waitForIdleSync(); Thread.sleep(500)
-            check(ids().last()==created[0]); click("儲存排序"); check(db.tags().last().id==created[0])
-            val saved=db.tags().map { it.id }; val edgeName=db.tags().first { it.id==created[1] }.name
-            val edgeSource=center("排序選項 $edgeName")
-            var bottom=0f; runOnMainSync { val view=list(); val location=IntArray(2); view.getLocationOnScreen(location); bottom=location[1]+view.height-5f }
-            down=android.os.SystemClock.uptimeMillis(); touch(android.view.MotionEvent.ACTION_DOWN,edgeSource.first,edgeSource.second,down); Thread.sleep(650)
-            repeat(24) { step -> touch(android.view.MotionEvent.ACTION_MOVE,edgeSource.first,edgeSource.second+(bottom-edgeSource.second)*(step+1)/24f,down); Thread.sleep(18) }
-            repeat(36) { touch(android.view.MotionEvent.ACTION_MOVE,edgeSource.first,bottom,down); Thread.sleep(40) }
-            var scrolled=false; runOnMainSync { scrolled=list().computeVerticalScrollOffset()>0 }; check(scrolled) { "Drag at the bottom edge did not auto-scroll" }
-            screenshot("sorting-edge-drag"); touch(android.view.MotionEvent.ACTION_UP,edgeSource.first,bottom,down); waitForIdleSync(); Thread.sleep(350)
-            val pending=ids(); check(pending!=saved); check(db.tags().map { it.id }==saved)
-            val monitor=addMonitor(MainActivity::class.java.name,null,false); runOnMainSync { activity!!.recreate() }
-            activity=monitor.waitForActivityWithTimeout(10000) ?: error("Sorting recreation failed"); removeMonitor(monitor); waitForIdleSync(); check(ids()==pending)
-            click("儲存排序"); check(db.tags().map { it.id }==pending)
-        } finally {
-            activity?.let { a -> runOnMainSync { a.finish() } }
-            created.forEach { db.deleteTag(it) }; db.reorder(original); db.close()
-        }
+    private fun automaticTagOrder(db: Store) {
+        val defaultColor=android.graphics.Color.parseColor(TagStyles.colors.first().second)
+        fun add(name: String) = db.saveTag(null,name,"標籤",defaultColor)
+        fun names() = db.tags().map { it.name }
+
+        add("餅乾")
+        check(names()==listOf("餅乾","其他"))
+        val cookieTag=db.tags().first()
+        check(cookieTag.color==defaultColor && cookieTag.icon=="標籤")
+        add("food")
+        add("冰箱")
+        db.writableDatabase.execSQL("UPDATE Tag SET sort_order=CASE WHEN id=1 THEN -1 ELSE -id END")
+        check(names()==listOf("food","冰箱","餅乾","其他"))
+
+        db.deleteTag(cookieTag.id)
+        val food=db.tags().first()
+        val item=db.save(Stuff(name="糖果測試",expiry="2026-11-11",created="2026-10-27",tags=setOf(food.id)))
+        db.saveTag(food.id,"糖果",food.icon,food.color)
+        check(names()==listOf("冰箱","糖果","其他"))
+        check(db.tags().single { it.name=="糖果" }.id==food.id)
+        check(db.items().single { it.id==item }.tags==setOf(food.id))
+
+        add("food")
+        add("cookie")
+        db.deleteTag(food.id)
+        check(names()==listOf("cookie","food","冰箱","其他"))
+        check(db.items().single { it.id==item }.tags==setOf(1L))
+        check(runCatching { db.saveTag(1L,"編輯其他","標籤",defaultColor) }.exceptionOrNull() is IllegalArgumentException)
+        check(db.tags().last().name=="其他")
+        db.deleteItem(item)
     }
+
     private fun designPreview() {
         Thread.sleep(3000)
         val db=Store(targetContext); val items=mutableListOf<Long>(); val addedTags=mutableListOf<Long>(); var activity: Activity?=null; val result=Bundle(); var success=false
@@ -188,7 +163,7 @@ class StoreInstrumentation : Instrumentation() {
             activity=startActivitySync(Intent(targetContext,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); waitForIdleSync()
             click("匯出快過期物品"); snap("export")
             uiAutomation.rootInActiveWindow.findAccessibilityNodeInfosByText("關閉").first().performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK); waitForIdleSync()
-            click("設定"); snap("settings"); click("標籤管理"); snap("tags"); click("編輯"); snap("tag-editor"); click("圖示 · 25"); snap("tag-icons"); click("返回"); click("返回"); click("通知管理"); snap("notifications")
+            click("設定"); snap("settings"); click("標籤管理"); snap("tags"); click("編輯 冷藏"); snap("tag-editor"); click("圖示 · 25"); snap("tag-icons"); click("返回"); click("返回"); click("通知管理"); snap("notifications")
             success=true; result.putString("stream","PASS: Design screenshots captured with temporary fixtures\n")
         } catch(t: Throwable) { result.putString("stream",t.stackTraceToString()) }
         finally { items.forEach { db.deleteItem(it) }; addedTags.forEach { db.deleteTag(it) }; db.close(); activity?.let { a -> runOnMainSync { a.finish() } }; finish(if(success) RESULT_OK else RESULT_CANCELED,result) }
