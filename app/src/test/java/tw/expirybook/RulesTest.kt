@@ -31,25 +31,67 @@ class RulesTest {
         check(listOf(1,4),Filter(query="我的"))
         check(listOf(2),Filter(query="牛奶"))
         check(emptyList(),Filter(query="蘋果牛奶"))
-        check(listOf(2),Filter(tag=3))
-        check(listOf(1,4),Filter(tag=2))
+        check(listOf(2),Filter(tags=setOf(3)))
+        check(listOf(1,4),Filter(tags=setOf(2)))
         check(listOf(1,2,4),Filter())
-        check(emptyList(),Filter(tag=4))
+        check(emptyList(),Filter(tags=setOf(4)))
         check(listOf(5,3),Filter(status=1))
         check(emptyList(),Filter(status=2))
         check(listOf(1,2),Filter(from="2026-09-01",to="2026-12-31"))
         check(listOf(4),Filter(from="2027-01-25"))
         check(emptyList(),Filter(to="2026-07-31"))
-        check(listOf(3),Filter(tag=3,status=1))
-        check(emptyList(),Filter(tag=1,from="2027-01-01"))
+        check(listOf(3),Filter(tags=setOf(3),status=1))
+        check(emptyList(),Filter(tags=setOf(1),from="2027-01-01"))
         check(listOf(5),Filter(query="牛奶",status=1,from="2026-01-25",to="2026-10-05"))
-        check(emptyList(),Filter(tag=2,to="2026-07-01"))
-        check(listOf(1,4),Filter(query="我的",tag=2,from="2026-09-01"))
-        check(emptyList(),Filter(query="牛奶",tag=3,status=1,from="2026-01-25",to="2026-10-05"))
+        check(emptyList(),Filter(tags=setOf(2),to="2026-07-01"))
+        check(listOf(1,4),Filter(query="我的",tags=setOf(2),from="2026-09-01"))
+        check(emptyList(),Filter(query="牛奶",tags=setOf(3),status=1,from="2026-01-25",to="2026-10-05"))
     }
     @Test fun multipleTagsMatchAnySelectedSingleTag() {
         val item=items[0].copy(tags=setOf(1,2,3))
-        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tag=tag)))
+        for(tag in item.tags) assertEquals(listOf(item),Rules.filter(listOf(item),Filter(tags=setOf(tag))))
+    }
+
+    @Test fun groupAndTagSearchSpecification() {
+        val snacks=1L
+        val places=2L
+        val tags=listOf("糖果","餅乾","布丁","堅果","冰箱","茶几","冷凍庫","抽屜").mapIndexed { index,name ->
+            Tag(index+1L,name,"標籤",0,index%4,if(index<4) snacks else places)
+        }
+        val today="2026-12-18"
+        val items=listOf(
+            Stuff(1,"巧克力","2027-09-01",today,tags=setOf(1,4,7)),
+            Stuff(2,"巧克力牛奶","2027-10-31",today,tags=setOf(5)),
+            Stuff(3,"果凍","2027-01-25",today,tags=setOf(3,5)),
+            Stuff(4,"糖果","2026-12-31",today,tags=setOf(1)),
+            Stuff(5,"巧克比","2027-09-30",today,tags=setOf(2,6))
+        )
+        fun results(search: TagSearch) = Rules.filter(items,search.applyTo(Filter(),tags)).map { it.id }.toSet()
+        val placeSearch=TagSearch().openGroup(places)
+        assertEquals(setOf(1L,2L,3L,5L),results(placeSearch))
+        val snacksSearch=placeSearch.openGroup(snacks)
+        assertEquals(setOf(1L,3L,4L,5L),results(snacksSearch))
+        val expanded=snacksSearch.openGroup(snacks)
+        assertTrue(expanded.expanded)
+        val candy=expanded.toggle(1)
+        assertEquals(setOf(1L,4L),results(candy))
+        assertEquals(setOf(1L,2L,3L,5L),results(candy.openGroup(places)))
+        assertEquals(setOf(1L,3L,4L),results(candy.toggle(3).openGroup(places).openGroup(places).toggle(5)))
+        val cold=placeSearch.openGroup(places).toggle(5).toggle(7)
+        assertEquals(setOf(1L),results(cold.openGroup(places).openGroup(places).toggle(5)))
+        assertEquals(setOf(1L,2L,3L,4L,5L),results(candy.toggle(1)))
+        assertEquals(setOf(1L,2L,3L,4L,5L),results(TagSearch()))
+        assertTrue(results(placeSearch.openGroup(places).toggle(8)).isEmpty())
+    }
+
+    @Test fun itemSelectionRespectsEachGroupAndAllowsClearingAllTags() {
+        val multiple=TagGroup(1,"零食",0,true,0)
+        val single=multiple.copy(allowMultiple=false)
+        val tags=listOf(Tag(1,"糖果","糖果",0,0,1),Tag(2,"餅乾","餅乾",0,1,1))
+        assertEquals(setOf(1L,2L,3L),Rules.toggleItemTag(setOf(1,3),2,multiple,tags))
+        assertEquals(setOf(2L,3L),Rules.toggleItemTag(setOf(1,3),2,single,tags))
+        assertTrue(Rules.toggleItemTag(setOf(2),2,single,tags).isEmpty())
+        assertTrue(Stuff(name="牛奶",expiry="2026-12-18",created="2026-12-18").tags.isEmpty())
     }
     @Test fun attentionExportIncludesTodayAndSevenDaysExcludesEightDaysAndInactive() {
         val today="2026-10-31"
