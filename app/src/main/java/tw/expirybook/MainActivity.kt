@@ -76,9 +76,9 @@ class MainActivity : Activity() {
         home()
         if(state==null) openIntent(intent) else {
             val id=state.getLong("opened",0)
-            when(state.getString("page")) {
+            when(val savedPage=state.getString("page")) {
                 "detail" -> detail(id)
-                "edit" -> edit(store.items().find { it.id==id },state.getBundle("draft"))
+                "edit", "duplicate" -> edit(store.items().find { it.id==id },state.getBundle("draft"),duplicate=savedPage=="duplicate")
                 "settings" -> settingsMenu()
                 "notifications" -> notifications(state.getBundle("draft"))
                 "tags" -> tagsPage()
@@ -97,7 +97,7 @@ class MainActivity : Activity() {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Deprecated("Platform back compatibility") override fun onBackPressed() { navigateBack() }
     private fun navigateBack() {
-        when(page) { "home" -> finish(); "edit" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> leaveTags(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
+        when(page) { "home" -> finish(); "edit", "duplicate" -> confirm("放棄尚未儲存的修改？") { if(opened==0L) home() else detail(opened) }; "tags" -> leaveTags(); "notifications" -> settingsMenu(); "tagEdit" -> confirm("放棄尚未儲存的修改？") { tagsPage() }; else -> home() }
     }
     private fun dp(n: Int)=(n*resources.displayMetrics.density).toInt()
     private fun text(value: String,size: Float=16f,bold: Boolean=false)=TextView(this).apply { text=value; textSize=size; setTextColor(ink); typeface=Typeface.create(if(bold) "sans-serif-medium" else "sans-serif",Typeface.NORMAL); setPadding(0,dp(5),0,dp(5)); includeFontPadding=false }
@@ -317,6 +317,7 @@ class MainActivity : Activity() {
     private fun detail(id: Long) {
         val item=store.items().find { it.id==id } ?: return home(); opened=id
         val body=start("detail","物品資訊")
+        headerBar.addView(iconButton("copy","複製",green) { edit(item,duplicate=true) })
         headerBar.addView(iconButton("edit","編輯",muted) { edit(item) }); headerBar.addView(iconButton("trash","刪除",rust) { deleteItem(item) })
         val tags=store.tags().filter { it.id in item.tags }; val color=(tags.firstOrNull { it.id!=1L } ?: tags.firstOrNull())?.color ?: green
         val date=item.expiry.split('-'); val days=Rules.remaining(item.expiry)
@@ -339,10 +340,35 @@ class MainActivity : Activity() {
     private fun deleteItem(item: Stuff) { confirm("確定刪除「${item.name}」？此操作無法復原。","刪除") {
         store.deleteItem(item.id); getSystemService(NotificationManager::class.java).cancel(item.id.toInt()); Reminders.refresh(this); toast("刪除成功"); home()
     } }
-    private fun edit(item: Stuff?,draft: Bundle?=null) {
+    private fun edit(item: Stuff?,draft: Bundle?=null,duplicate: Boolean=false) {
         opened=item?.id ?: 0
-        val body=start("edit",if(item==null) "新增物品" else "編輯物品") { navigateBack() }
+        val existing=item?.takeUnless { duplicate }
+        val body=start(if(duplicate) "duplicate" else "edit",if(existing==null) "新增物品" else "編輯物品") { navigateBack() }
         section(body,"物品名稱"); val name=field("物品名稱",draft?.getString("name") ?: item?.name ?: "").apply { textSize=20f }; body.addView(name)
+        val initialStatus=item?.status ?: 0
+        var status=draft?.getInt("status",initialStatus) ?: initialStatus
+        if(duplicate) {
+            val statusRow=row()
+            statusRow.addView(text("狀態",12f,true).apply { setTextColor(muted) },LinearLayout.LayoutParams(0,-2,1f))
+            val statusButton=button(Rules.statuses[status]) {}.apply {
+                contentDescription=null
+                setCompoundDrawablesRelativeWithIntrinsicBounds(null,null,glyph("down",muted,14),null)
+                compoundDrawablePadding=dp(6)
+            }
+            statusButton.setOnClickListener {
+                PopupMenu(this,statusButton).apply {
+                    Rules.statuses.forEachIndexed { index,label -> menu.add(0,index,0,label) }
+                    setOnMenuItemClickListener {
+                        status=it.itemId
+                        statusButton.text=Rules.statuses[status]
+                        true
+                    }
+                    show()
+                }
+            }
+            statusRow.addView(statusButton)
+            body.addView(statusRow)
+        }
         var expiry=draft?.getString("expiry") ?: item?.expiry ?: Rules.today()
         section(body,"有效期限")
         val date=button(Rules.roc(expiry)) {}.apply { contentDescription="有效期限"; textSize=20f; background=shape(surface,8,border); setCompoundDrawablesRelativeWithIntrinsicBounds(glyph("calendar",ink,20),null,null,null); compoundDrawablePadding=dp(18); gravity=Gravity.CENTER_VERTICAL or Gravity.START; layoutParams=LinearLayout.LayoutParams(-1,dp(64)).apply { topMargin=dp(8); bottomMargin=dp(12) } }
@@ -354,20 +380,19 @@ class MainActivity : Activity() {
         section(body,"備註"); val note=field("備註",draft?.getString("note") ?: item?.note ?: "",true); body.addView(note)
         val enabled=Switch(this).apply { text="到期提醒"; contentDescription="開啟此物品提醒"; isChecked=draft?.getBoolean("reminder") ?: item?.reminder ?: false; isEnabled=store.enabled }; styleSwitch(enabled); body.addView(enabled)
         var days=draft?.getInt("days") ?: item?.days ?: store.setting("days").toInt()
-        // Time is immutable in an item form. Existing items retain their snapshot;
-        // a new item inherits the app default without exposing a time control.
-        val minute=item?.minute ?: draft?.getInt("minute") ?: store.setting("minute").toInt()
+        // Keep the reminder time from the draft or source item when available.
+        val minute=draft?.getInt("minute") ?: item?.minute ?: store.setting("minute").toInt()
         val dates=offsetPicker(days) { days=it }; body.addView(dates)
         fun enabledUi() { val active=store.enabled && enabled.isChecked; enableTree(dates,active); dates.alpha=if(active) 1f else .4f }
         enabled.setOnCheckedChangeListener { _,_->enabledUi() }; enabledUi()
         if(!store.enabled) body.addView(text("全域通知已暫停",12f).apply { setTextColor(muted) })
-        pinAction(if(item==null) "新增" else "儲存",if(item!=null) iconButton("trash","刪除",rust) { deleteItem(item) } else null) { saveAction {
+        pinAction(if(existing==null) "新增" else "儲存",existing?.let { iconButton("trash","刪除",rust) { deleteItem(it) } }) { saveAction {
             require(name.text.isNotBlank()) { "請輸入物品名稱" }
-            val next=Stuff(item?.id ?: 0,name.text.toString(),expiry,item?.created ?: Rules.today(),item?.status ?: 0,note.text.toString(),enabled.isChecked,days,minute,selected)
-            val id=store.save(next); toast(if(item==null) "成功新增物品" else "修改成功")
+            val next=Stuff(existing?.id ?: 0,name.text.toString(),expiry,existing?.created ?: Rules.today(),status,note.text.toString(),enabled.isChecked,days,minute,selected)
+            val id=store.save(next); toast(if(existing==null) "成功新增物品" else "修改成功")
             if(enabled.isChecked && store.enabled) requestNotifications(); detail(id)
         } }
-        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("expiry",expiry); putString("note",note.text.toString()); putBoolean("reminder",enabled.isChecked); putInt("days",days); putInt("minute",minute); putLongArray("tags",selected.toLongArray()) } }
+        captureDraft={ Bundle().apply { putString("name",name.text.toString()); putString("expiry",expiry); putString("note",note.text.toString()); putBoolean("reminder",enabled.isChecked); putInt("days",days); putInt("minute",minute); putLongArray("tags",selected.toLongArray()); if(duplicate) putInt("status",status) } }
     }
     private fun settingsMenu() {
         val body=start("settings","設定")
